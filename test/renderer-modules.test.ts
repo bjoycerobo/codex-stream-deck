@@ -1,3 +1,4 @@
+import { findMicroService } from "../src/micro-service.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
@@ -94,4 +95,48 @@ test("initialization and verification use the discovered bus to activate native 
   assert.equal(verified.ready, true);
   assert.equal(verified.hidHandlers, 1);
   assert.equal(verified.joystickHandlers, 1);
+});
+
+test("Micro service connects the current store and requires both mounted input callbacks", async () => {
+  const service = { subscribeDevice() {}, subscribeInput(_callbacks: unknown) {} };
+  const signal = { resolve() {} };
+  let state = { status: "not-detected", battery: null, transport: null, model: null };
+  const store = {
+    get: (key: object) => key === signal ? state : null,
+    set(key: object, value: typeof state) { assert.equal(key, signal); state = value; }
+  };
+  const row: unknown[] = [];
+  const current = {
+    type() { service.subscribeDevice(); },
+    memoizedProps: { codexMicro: service },
+    updateQueue: { memoCache: { data: [[[service, store]]] } },
+    child: { memoizedProps: { codexMicro: service }, updateQueue: { memoCache: { data: [row] } } }
+  };
+  const context = vm.createContext({
+    __STATSIG__: { firstInstance: { checkGate: () => true } },
+    document: {
+      querySelectorAll: () => [], querySelector: () => null,
+      getElementById: () => ({ __reactContainer$test: { stateNode: { current } } })
+    },
+    performance: { getEntriesByType: () => [] },
+    loadModules: async () => ({ namespaces: [], deviceNamespaces: [{ signal }] })
+  });
+  const run = (expression: string) => new vm.Script(
+    expression.replace(rendererModulesExpression(), "loadModules()")
+  ).runInContext(context);
+  assert.equal((await run(buildRuntimeOverrideExpression())).detectionMethod, "micro-service");
+  assert.equal(state.status, "connected");
+  assert.equal((await run(buildRuntimeVerificationExpression())).ready, false);
+  const events: unknown[] = [];
+  const hid = (value: unknown) => events.push(value);
+  const joystick = (value: unknown) => events.push(value);
+  const effect = () => service.subscribeInput({ hid: (e: unknown) => hid(e), joystick: (e: unknown) => joystick(e) });
+  row.push(null, service, hid, joystick, effect);
+  assert.equal((await run(buildRuntimeVerificationExpression())).ready, true);
+  const micro = new vm.Script(`(${findMicroService.toString()})()`).runInContext(context);
+  micro.hid({ key: "AG00" });
+  micro.joystick({ angle: 90 });
+  assert.deepEqual(events, [{ key: "AG00" }, { angle: 90 }]);
+  row[3] = null;
+  assert.equal((await run(buildRuntimeVerificationExpression())).ready, false);
 });

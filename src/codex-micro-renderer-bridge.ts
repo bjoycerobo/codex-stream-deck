@@ -1,3 +1,4 @@
+import { findMicroService } from "./micro-service.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -83,7 +84,8 @@ function snapshotExpression(slotSignalsAsset?: string): string { return `(async 
     ...performance.getEntriesByType('resource').map((entry) => entry.name)
   ])].filter((url) => url.includes('/assets/') && url.endsWith('.js'));
   const slotSignalsUrl = urls.find((url) => url.includes('/assets/codex-micro-slot-signals-')) ?? ${JSON.stringify(slotSignalsAsset ? `app://-/assets/${slotSignalsAsset}` : null)};
-  const { namespaces, slotNamespaces } = await ${rendererModulesExpression()};
+  const { namespaces, slotNamespaces, deviceNamespaces } = await ${rendererModulesExpression()};
+  const micro = (${findMicroService.toString()})(deviceNamespaces);
   const exportedValues = namespaces.flatMap((namespace) => Object.values(namespace));
   const definitions = exportedValues.find((candidate) =>
     candidate && typeof candidate === 'object' &&
@@ -92,11 +94,15 @@ function snapshotExpression(slotSignalsAsset?: string): string { return `(async 
   );
   if (!definitions) throw new Error('Codex Micro settings definitions were not found.');
 
-  const bus = exportedValues.find((candidate) => candidate && typeof candidate === 'object' && candidate.handlers instanceof Map && (typeof candidate.dispatchHostMessage === 'function' || typeof candidate.dispatchMessage === 'function'));
-  if (!bus) throw new Error('Codex VS Code event bus was not found.');
-  const dispatch = bus.dispatchHostMessage ?? bus.dispatchMessage;
-  if ((bus.handlers.get('codex-micro-hid-event')?.size ?? 0) === 0) {
-    dispatch.call(bus, ${JSON.stringify(DEVICE_STATE)});
+  if (micro) {
+    micro.connect?.();
+  } else {
+    const bus = exportedValues.find((candidate) => candidate && typeof candidate === 'object' && candidate.handlers instanceof Map && (typeof candidate.dispatchHostMessage === 'function' || typeof candidate.dispatchMessage === 'function'));
+    if (!bus) throw new Error('Codex VS Code event bus was not found.');
+    const dispatch = bus.dispatchHostMessage ?? bus.dispatchMessage;
+    if ((bus.handlers.get('codex-micro-hid-event')?.size ?? 0) === 0) {
+      dispatch.call(bus, ${JSON.stringify(DEVICE_STATE)});
+    }
   }
   const root = document.getElementById('root');
   const reactKey = root && Object.getOwnPropertyNames(root).find((key) => key.startsWith('__reactContainer$'));
@@ -106,14 +112,27 @@ function snapshotExpression(slotSignalsAsset?: string): string { return `(async 
   const resolvers = slotNamespaces.flatMap(namespace => Object.values(namespace)).filter((candidate) =>
     candidate && typeof candidate === 'object' &&
     typeof candidate.resolve === 'function' &&
-    typeof candidate.createSubscriberAtom === 'function'
+    (micro || typeof candidate.createSubscriberAtom === 'function')
   );
   if (resolvers.length === 0) throw new Error('Codex Micro slot resolver was not found.');
 
-  let queue = [root[reactKey]];
+  let queue = [root[reactKey].stateNode?.current ?? root[reactKey]];
   const seen = new Set();
   const queryClients = new Set();
   let found = null;
+  if (micro) {
+    const { store } = micro;
+    if (store.queryClient) queryClients.add(store.queryClient);
+    for (const resolver of resolvers) {
+      try {
+        const slots = store.get(resolver);
+        if (Array.isArray(slots) && slots.length === 6 && slots.every((slot, index) => slot?.id === index)) {
+          found = { node: { store }, slots };
+          break;
+        }
+      } catch {}
+    }
+  }
   while (queue.length && seen.size < 30000 && !found) {
     const fiber = queue.pop();
     if (!fiber || seen.has(fiber)) continue;
@@ -606,6 +625,13 @@ export class CodexMicroRendererBridge {
     await this.ensureConnected();
     const message = { type, ...payload };
     const expression = `(async () => {
+      const micro = (${findMicroService.toString()})();
+      if (micro) {
+        const handler = micro[${JSON.stringify(type === "codex-micro-hid-event" ? "hid" : "joystick")}];
+        if (!handler) throw new Error('Codex Micro input handler is not active.');
+        handler((${JSON.stringify(message)}).event);
+        return true;
+      }
       const { namespaces } = await ${rendererModulesExpression()};
       let bus = null;
       for (const namespace of namespaces) {
