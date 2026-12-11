@@ -1,3 +1,4 @@
+import { findMicroService } from "../src/micro-service.js";
 import WebSocket from "ws";
 import { basename } from "node:path";
 import { rendererModulesExpression } from "../src/renderer-modules.js";
@@ -60,7 +61,13 @@ export function buildRuntimeOverrideExpression(gateName = MICRO_GATE): string {
     // Newer Codex builds moved the persisted signal into a shared renderer
     // chunk. Announcing the native device through the already-loaded event bus
     // preserves the same Codex-owned detection path without naming that chunk.
-    const { namespaces } = await ${rendererModulesExpression()};
+    const { namespaces, deviceNamespaces } = await ${rendererModulesExpression()};
+    const micro = (${findMicroService.toString()})(deviceNamespaces);
+    if (micro) {
+      micro.connect?.();
+      const enabled = clients.map(client => Boolean(client.checkGate?.(gateName)));
+      return { ready: enabled.every(Boolean) && Boolean(micro.connect || micro.hid), enabled, detectionMethod: 'micro-service' };
+    }
     let nativeEventBus = false;
     let deviceHandlers = 0;
     let deviceEventDispatched = false;
@@ -104,23 +111,24 @@ export function buildRuntimeOverrideExpression(gateName = MICRO_GATE): string {
 
 export function buildRuntimeVerificationExpression(): string {
   return `(async () => {
-    const { namespaces } = await ${rendererModulesExpression()};
+    const { namespaces, deviceNamespaces } = await ${rendererModulesExpression()};
+    const micro = (${findMicroService.toString()})(deviceNamespaces);
     let bus = null;
-    for (const module of namespaces) {
+    for (const module of micro ? [] : namespaces) {
       try {
         bus = Object.values(module).find((candidate) => candidate && typeof candidate === 'object' &&
           (typeof candidate.dispatchHostMessage === 'function' || typeof candidate.dispatchMessage === 'function')) ?? null;
         if (bus?.handlers instanceof Map) break;
       } catch { /* Ignore unrelated already-loaded renderer chunks. */ }
     }
-    const hidHandlers = bus?.handlers instanceof Map ? (bus.handlers.get('codex-micro-hid-event')?.size ?? 0) : 0;
-    const joystickHandlers = bus?.handlers instanceof Map ? (bus.handlers.get('codex-micro-joystick-event')?.size ?? 0) : 0;
+    const hidHandlers = micro?.hid ? 1 : bus?.handlers instanceof Map ? (bus.handlers.get('codex-micro-hid-event')?.size ?? 0) : 0;
+    const joystickHandlers = micro?.joystick ? 1 : bus?.handlers instanceof Map ? (bus.handlers.get('codex-micro-joystick-event')?.size ?? 0) : 0;
     const settingsLink = Boolean(document.querySelector('[href*="/settings/codex-micro"]'));
     const statsig = globalThis.__STATSIG__;
     const clients = [...new Set([statsig?.firstInstance, ...Object.values(statsig?.instances ?? {})].filter(Boolean))];
     const menuEnabled = settingsLink || (clients.length > 0 && clients.every((client) => Boolean(client.checkGate?.(${JSON.stringify(MICRO_GATE)}))));
     return {
-      ready: menuEnabled && Boolean(bus) && hidHandlers > 0 && joystickHandlers > 0,
+      ready: menuEnabled && hidHandlers > 0 && joystickHandlers > 0,
       menuEnabled,
       nativeEventBus: Boolean(bus),
       hidHandlers,

@@ -2,6 +2,7 @@
 export async function discoverRendererModules(
   load: (url: string) => Promise<Record<string, any>> = url => import(url)
 ): Promise<{
+  deviceNamespaces: Record<string, any>[];
   namespaces: Record<string, any>[];
   slotNamespaces: Record<string, any>[];
 }> {
@@ -9,6 +10,7 @@ export async function discoverRendererModules(
     ...Array.from(document.querySelectorAll<HTMLLinkElement & HTMLScriptElement>('link[href], script[src]'), element => element.href || element.src),
     ...performance.getEntriesByType('resource').map(entry => entry.name)
   ])].filter(url => url.includes('/assets/') && url.endsWith('.js'));
+  const deviceNamespaces: Record<string, any>[] = [];
   const namespaces: Record<string, any>[] = [];
   const slotNamespaces: Record<string, any>[] = [];
   for (const url of urls) {
@@ -34,15 +36,18 @@ export async function discoverRendererModules(
         }
         namespaces.push(safe);
         const source = Function.prototype.toString.call(runtime.m[id] ?? (() => {}));
+        if (source.includes('not-detected') && source.includes('transport:null') && source.includes('battery:null')) {
+          deviceNamespaces.push(safe);
+        }
         if (source.includes('inactivityTimeoutMs:') && source.includes('voiceState:') && source.includes('slots:')) {
           slotNamespaces.push(safe);
         }
       }
       // The entry owns the complete loaded cache; don't import every async chunk.
-      return { namespaces, slotNamespaces };
+      return { deviceNamespaces, namespaces, slotNamespaces };
     } catch { /* Ignore unrelated renderer resources. */ }
   }
-  return { namespaces, slotNamespaces };
+  return { deviceNamespaces, namespaces, slotNamespaces };
 }
 
 export function rendererModulesExpression(): string {
